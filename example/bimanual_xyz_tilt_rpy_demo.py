@@ -483,7 +483,14 @@ class PreviewWindow:
         self._tk_photo = None
 
         try:
-            core.cv2.namedWindow(title, core.cv2.WINDOW_NORMAL | core.cv2.WINDOW_KEEPRATIO)
+            # Let OpenCV scale frames directly to the user-controlled window.
+            # FREERATIO prevents letterboxing and GUI_NORMAL removes Qt chrome.
+            core.cv2.namedWindow(
+                title,
+                core.cv2.WINDOW_NORMAL
+                | core.cv2.WINDOW_FREERATIO
+                | core.cv2.WINDOW_GUI_NORMAL,
+            )
             core.cv2.resizeWindow(title, width, height)
             core.cv2.moveWindow(title, x, y)
             self._backend = "opencv"

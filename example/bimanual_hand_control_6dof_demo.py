@@ -1161,7 +1161,12 @@ def main() -> None:
 
     pinch_value = -1.0
     window_name = "ReBot - Bimanual 6DOF Hand Control"
-    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    # Let OpenCV scale frames directly to the user-controlled window.
+    # FREERATIO prevents letterboxing and GUI_NORMAL removes Qt chrome.
+    cv2.namedWindow(
+        window_name,
+        cv2.WINDOW_NORMAL | cv2.WINDOW_FREERATIO | cv2.WINDOW_GUI_NORMAL,
+    )
     cv2.resizeWindow(window_name, args.width, args.height)
 
     should_exit = False
