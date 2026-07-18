@@ -37,6 +37,8 @@ Controls (live window):
 from __future__ import annotations
 
 import argparse
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -87,6 +89,47 @@ def _make_landmarker():
         min_tracking_confidence=0.5,
     )
     return mp.tasks.vision.HandLandmarker.create_from_options(opts)
+
+
+def _screen_size(fallback: tuple[int, int],
+                 window_center: tuple[int, int] | None = None) -> tuple[int, int]:
+    """Pixel dimensions of the monitor containing the OpenCV window.
+
+    Tk reports the combined virtual desktop on multi-monitor Linux systems,
+    which is not the size OpenCV uses for fullscreen. Prefer xrandr's individual
+    monitor rectangles and choose the one containing the window centre.
+    """
+    try:
+        output = subprocess.check_output(
+            ["xrandr", "--current"], text=True, stderr=subprocess.DEVNULL,
+        )
+        monitors = []
+        for line in output.splitlines():
+            if " connected" not in line:
+                continue
+            match = re.search(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", line)
+            if match:
+                width, height, x, y = map(int, match.groups())
+                monitors.append((x, y, width, height, " primary " in line))
+        if monitors:
+            if window_center is not None:
+                cx, cy = window_center
+                for x, y, width, height, _ in monitors:
+                    if x <= cx < x + width and y <= cy < y + height:
+                        return width, height
+            primary = next((m for m in monitors if m[4]), monitors[0])
+            return primary[2], primary[3]
+    except Exception:
+        pass
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        size = (int(root.winfo_screenwidth()), int(root.winfo_screenheight()))
+        root.destroy()
+        return size
+    except Exception:
+        return fallback
 
 
 def _is_fist(landmarks) -> bool:
@@ -250,6 +293,32 @@ def _draw_box_panel(frame, origin, size, lo, hi, target, clamped, axes, labels) 
     cv2.circle(frame, (tx, ty), 5, (0, 0, 255) if hit else (0, 220, 0), -1)
 
 
+def _draw_wrist_panel(frame, origin, size, wrist_target) -> None:
+    """Compact J4/J5/J6 gauges used instead of XYZ plots in wrist mode."""
+    ox, oy = origin
+    width, height = size
+    _glass_panel(frame, (ox, oy), (ox + width, oy + height),
+                 color=(16, 19, 24), alpha=0.82, border=(64, 70, 78))
+    _ui_text(frame, "WRIST JOINT TARGETS", (ox + 14, oy + 27),
+             (225, 228, 232), scale=0.52, thickness=1)
+    values = np.asarray(wrist_target, dtype=np.float64)
+    lo = C.WRIST_JOINT_LO * C.WRIST_SAFETY_SCALE
+    hi = C.WRIST_JOINT_HI * C.WRIST_SAFETY_SCALE
+    for i, label in enumerate(("J4", "J5", "J6")):
+        y = oy + 54 + i * 31
+        x1, x2 = ox + 62, ox + width - 58
+        cv2.line(frame, (x1, y), (x2, y), (82, 88, 96), 5, cv2.LINE_AA)
+        cv2.line(frame, ((x1 + x2) // 2, y - 6), ((x1 + x2) // 2, y + 6),
+                 (145, 150, 158), 1, cv2.LINE_AA)
+        frac = float(np.clip((values[i] - lo[i]) / max(hi[i] - lo[i], 1e-6), 0, 1))
+        px = int(round(x1 + frac * (x2 - x1)))
+        cv2.circle(frame, (px, y), 7, (70, 172, 235), -1, cv2.LINE_AA)
+        _ui_text(frame, label, (ox + 14, y + 6), (220, 222, 226),
+                 scale=0.48, thickness=1)
+        _ui_text(frame, f"{np.degrees(values[i]):+.0f} deg",
+                 (x2 + 10, y + 6), (70, 172, 235), scale=0.43, thickness=1)
+
+
 def _glass_panel(frame, p1, p2, color=(18, 22, 28), alpha=0.78,
                  border=(90, 100, 110)) -> None:
     """High-contrast translucent panel with a subtle border."""
@@ -261,11 +330,11 @@ def _glass_panel(frame, p1, p2, color=(18, 22, 28), alpha=0.78,
 
 def _ui_text(frame, text, origin, color=(245, 245, 245),
              scale=0.58, thickness=2) -> None:
-    """Readable text with a dark shadow for bright and dark camera scenes."""
+    """Clean text with a small shadow for bright camera scenes."""
     x, y = origin
     font = cv2.FONT_HERSHEY_SIMPLEX
-    cv2.putText(frame, text, (x + 2, y + 2), font, scale,
-                (0, 0, 0), thickness + 2, cv2.LINE_AA)
+    cv2.putText(frame, text, (x + 1, y + 1), font, scale,
+                (0, 0, 0), thickness + 1, cv2.LINE_AA)
     cv2.putText(frame, text, (x, y), font, scale,
                 color, thickness, cv2.LINE_AA)
 
@@ -282,23 +351,20 @@ def _annotate(frame, tracked, hand_px, mapper, has_hand,
         cv2.circle(frame, hand_px, 7, (0, 0, 255), 2)
 
     # Large, persistent status and mode badges.
-    status = "ENGAGED" if engaged else "DISENGAGED"
-    if not arm_mode:
-        status = "CAMERA ONLY"
-    scol = (70, 235, 115) if engaged else (
-        (80, 200, 255) if not arm_mode else (75, 90, 255)
-    )
-    status_w = min(220, max(150, w // 3))
-    _glass_panel(frame, (10, 8), (status_w, 46),
-                 color=(16, 34, 22) if engaged else (30, 22, 26),
-                 border=scol)
-    _ui_text(frame, status, (22, 35), scol, scale=0.72, thickness=2)
+    status = "ARM ENGAGED" if engaged else "ARM DISENGAGED"
+    status_fill = (43, 153, 82) if engaged else (55, 62, 210)
+    status_w = min(245, max(190, w // 3))
+    cv2.rectangle(frame, (10, 8), (status_w, 46), status_fill, -1, cv2.LINE_AA)
+    _ui_text(frame, status, (22, 34), (255, 255, 255), scale=0.64, thickness=1)
 
-    mchip = "WRIST  J4 / J5 / J6" if mode == "wrist" else "TRANSLATE  X / Y / Z"
-    mcol = (50, 190, 255) if mode == "wrist" else (80, 235, 165)
+    mchip = "WRIST CONTROL  |  J4  J5  J6" if mode == "wrist" else "POSITION CONTROL  |  X  Y  Z"
+    mcol = (70, 172, 235) if mode == "wrist" else (94, 201, 132)
     mode_x = status_w + 10
-    _glass_panel(frame, (mode_x, 8), (w - 10, 46), border=mcol)
-    _ui_text(frame, mchip, (mode_x + 12, 35), mcol, scale=0.61, thickness=2)
+    _glass_panel(frame, (mode_x, 8), (w - 10, 46),
+                 color=(18, 21, 26), alpha=0.88, border=(65, 72, 80))
+    cv2.rectangle(frame, (mode_x, 43), (w - 10, 46), mcol, -1)
+    _ui_text(frame, mchip, (mode_x + 12, 34), (235, 237, 240),
+             scale=0.52, thickness=1)
 
     lines = []
     if not has_hand:
@@ -333,13 +399,18 @@ def _annotate(frame, tracked, hand_px, mapper, has_hand,
     for i, (txt, col) in enumerate(lines):
         _ui_text(frame, txt, (22, 82 + 28 * i), col, scale=0.55, thickness=1)
 
-    # Workspace panels sit at bottom-right, away from the main status readout.
-    P, M = 130, 16
-    panel_y = max(panel_bottom + 18, h - P - 40)
-    _draw_box_panel(frame, (w - 2 * P - M - 8, panel_y), (P, P), lo, hi,
-                    target, clamped, axes=(0, 1), labels=("X reach", "Y L/R"))
-    _draw_box_panel(frame, (w - P - 8, panel_y), (P, P), lo, hi,
-                    target, clamped, axes=(0, 2), labels=("X reach", "Z up"))
+    # The visualization follows the active control mode.
+    if mode == "wrist" and wrist_target is not None:
+        pw, ph = min(330, w - 20), 148
+        _draw_wrist_panel(frame, (w - pw - 10, h - ph - 10),
+                          (pw, ph), wrist_target)
+    else:
+        P, M = 130, 16
+        panel_y = max(panel_bottom + 18, h - P - 40)
+        _draw_box_panel(frame, (w - 2 * P - M - 8, panel_y), (P, P), lo, hi,
+                        target, clamped, axes=(0, 1), labels=("X reach", "Y L/R"))
+        _draw_box_panel(frame, (w - P - 8, panel_y), (P, P), lo, hi,
+                        target, clamped, axes=(0, 2), labels=("X reach", "Z up"))
     return frame
 
 
@@ -537,6 +608,7 @@ def main() -> None:
     last_annotated = None
     engaged = False        # SAFETY: arm follows ONLY while engaged (press 'e')
     fullscreen = False
+    windowed_size = disp_size
 
     def _engage(tracked_xyz):
         """Engage arm-follow and (re)capture neutral for the ACTIVE mode at the
@@ -685,12 +757,14 @@ def main() -> None:
                 # Qt/OpenCV builds retain white margins even with FREERATIO set.
                 # Ignore the bogus tiny client rect Qt reports before realization
                 # so it cannot collapse the initial window.
-                try:
-                    _, _, ww, wh = cv2.getWindowImageRect(win)
-                    if ww >= 160 and wh >= 120:
-                        disp_size = (ww, wh)
-                except cv2.error:
-                    pass
+                if not fullscreen:
+                    try:
+                        _, _, ww, wh = cv2.getWindowImageRect(win)
+                        if ww >= 160 and wh >= 120:
+                            disp_size = (ww, wh)
+                            windowed_size = disp_size
+                    except cv2.error:
+                        pass
                 # Preserve the camera aspect ratio and make the image as large
                 # as possible: one dimension always fills the client area. Put
                 # it on a client-sized BLACK canvas so Qt cannot expose white
@@ -712,11 +786,25 @@ def main() -> None:
                     break
                 if key == ord('f'):
                     fullscreen = not fullscreen
-                    cv2.setWindowProperty(
-                        win,
-                        cv2.WND_PROP_FULLSCREEN,
-                        cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL,
-                    )
+                    if fullscreen:
+                        # Do not use getWindowImageRect in fullscreen: on some Qt
+                        # builds it reports only the old image rectangle, leaving
+                        # a white border on every side.
+                        try:
+                            wx, wy, ww, wh = cv2.getWindowImageRect(win)
+                            centre = (wx + ww // 2, wy + wh // 2)
+                        except cv2.error:
+                            centre = None
+                        disp_size = _screen_size(disp_size, centre)
+                        cv2.setWindowProperty(
+                            win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN,
+                        )
+                    else:
+                        cv2.setWindowProperty(
+                            win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL,
+                        )
+                        disp_size = windowed_size
+                        cv2.resizeWindow(win, *windowed_size)
                 if key == ord('e'):        # engage toggle (deadman clutch)
                     if engaged:
                         engaged = False
