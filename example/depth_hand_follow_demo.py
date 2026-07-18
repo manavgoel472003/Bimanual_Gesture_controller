@@ -476,10 +476,12 @@ def main() -> None:
     touch_home = _HandsTouchHomeDetector()
 
     win = "Orbbec depth hand-follow" + ("  [ARM]" if arm_driver is not None else "  [camera-only]")
+    disp_size = None
     if not args.headless:
         warm = cam.read()
         fh, fw = warm.color_bgr.shape[:2]
         up = 2 if max(fw, fh) <= 720 else 1          # upscale small (USB2) streams
+        disp_size = (fw * up, fh * up)
         # Let OpenCV scale each frame to the user-controlled window. FREERATIO
         # avoids letterboxing, while GUI_NORMAL drops the Qt toolbar/status bar.
         cv2.namedWindow(
@@ -492,7 +494,7 @@ def main() -> None:
         cv2.setWindowProperty(
             win, cv2.WND_PROP_ASPECT_RATIO, cv2.WINDOW_FREERATIO,
         )
-        cv2.resizeWindow(win, fw * up, fh * up)
+        cv2.resizeWindow(win, *disp_size)
     gripper_hand = "left" if args.arm_hand == "right" else "right"
     print(f"[depth-follow] {args.arm_hand}=XYZ/wrist  {gripper_hand}=gripper  "
           "open=XYZ  fist=J4/J5/J6  e=engage/disengage  "
@@ -646,10 +648,20 @@ def main() -> None:
                       f"arm={eng}{grip_log}")
 
             if not args.headless:
-                # WINDOW_NORMAL performs display scaling itself. Do not resize the
-                # image to getWindowImageRect(): feeding that result back through
-                # imshow can make Qt continually override manual window resizing.
-                cv2.imshow(win, frame)
+                # Explicitly resize the pixels to the current client area. Some
+                # Qt/OpenCV builds retain white margins even with FREERATIO set.
+                # Ignore the bogus tiny client rect Qt reports before realization
+                # so it cannot collapse the initial window.
+                try:
+                    _, _, ww, wh = cv2.getWindowImageRect(win)
+                    if ww >= 160 and wh >= 120:
+                        disp_size = (ww, wh)
+                except cv2.error:
+                    pass
+                shown = cv2.resize(
+                    frame, disp_size, interpolation=cv2.INTER_LINEAR,
+                )
+                cv2.imshow(win, shown)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord('q'), 27):
                     break
