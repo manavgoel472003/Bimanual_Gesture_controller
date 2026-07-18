@@ -486,6 +486,12 @@ def main() -> None:
             win,
             cv2.WINDOW_NORMAL | cv2.WINDOW_FREERATIO | cv2.WINDOW_GUI_NORMAL,
         )
+        # Some Qt/OpenCV builds ignore WINDOW_FREERATIO when it is supplied only
+        # as a namedWindow flag. Set the aspect policy explicitly as well so the
+        # image stretches to the entire client area at non-4:3 window sizes.
+        cv2.setWindowProperty(
+            win, cv2.WND_PROP_ASPECT_RATIO, cv2.WINDOW_FREERATIO,
+        )
         cv2.resizeWindow(win, fw * up, fh * up)
     gripper_hand = "left" if args.arm_hand == "right" else "right"
     print(f"[depth-follow] {args.arm_hand}=XYZ/wrist  {gripper_hand}=gripper  "
