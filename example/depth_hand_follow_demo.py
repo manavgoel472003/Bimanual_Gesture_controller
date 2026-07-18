@@ -31,6 +31,7 @@ Controls (live window):
              never move it.
   SPACE / n  (re)set the neutral reference to the hand's current position
   r          reset (drop neutral, disengage, re-anchor to HOME)
+  f          toggle true fullscreen
   q / Esc    quit
 """
 from __future__ import annotations
@@ -498,12 +499,13 @@ def main() -> None:
     gripper_hand = "left" if args.arm_hand == "right" else "right"
     print(f"[depth-follow] {args.arm_hand}=XYZ/wrist  {gripper_hand}=gripper  "
           "open=XYZ  fist=J4/J5/J6  e=engage/disengage  "
-          "SPACE/n=set neutral  r=reset  q/Esc=quit")
+          "SPACE/n=set neutral  r=reset  f=fullscreen  q/Esc=quit")
 
     prev_t = time.monotonic()
     count = 0
     last_annotated = None
     engaged = False        # SAFETY: arm follows ONLY while engaged (press 'e')
+    fullscreen = False
 
     def _engage(tracked_xyz):
         """Engage arm-follow and (re)capture neutral for the ACTIVE mode at the
@@ -658,13 +660,32 @@ def main() -> None:
                         disp_size = (ww, wh)
                 except cv2.error:
                     pass
-                shown = cv2.resize(
-                    frame, disp_size, interpolation=cv2.INTER_LINEAR,
+                # Preserve the camera aspect ratio and make the image as large
+                # as possible: one dimension always fills the client area. Put
+                # it on a client-sized BLACK canvas so Qt cannot expose white
+                # background around the image.
+                dw, dh = disp_size
+                fh, fw = frame.shape[:2]
+                scale = min(dw / fw, dh / fh)
+                rw = max(1, min(dw, int(round(fw * scale))))
+                rh = max(1, min(dh, int(round(fh * scale))))
+                fitted = cv2.resize(
+                    frame, (rw, rh), interpolation=cv2.INTER_LINEAR,
                 )
+                shown = np.zeros((dh, dw, 3), dtype=np.uint8)
+                x0, y0 = (dw - rw) // 2, (dh - rh) // 2
+                shown[y0:y0 + rh, x0:x0 + rw] = fitted
                 cv2.imshow(win, shown)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord('q'), 27):
                     break
+                if key == ord('f'):
+                    fullscreen = not fullscreen
+                    cv2.setWindowProperty(
+                        win,
+                        cv2.WND_PROP_FULLSCREEN,
+                        cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL,
+                    )
                 if key == ord('e'):        # engage toggle (deadman clutch)
                     if engaged:
                         engaged = False
