@@ -250,6 +250,26 @@ def _draw_box_panel(frame, origin, size, lo, hi, target, clamped, axes, labels) 
     cv2.circle(frame, (tx, ty), 5, (0, 0, 255) if hit else (0, 220, 0), -1)
 
 
+def _glass_panel(frame, p1, p2, color=(18, 22, 28), alpha=0.78,
+                 border=(90, 100, 110)) -> None:
+    """High-contrast translucent panel with a subtle border."""
+    overlay = frame.copy()
+    cv2.rectangle(overlay, p1, p2, color, -1, cv2.LINE_AA)
+    cv2.addWeighted(overlay, alpha, frame, 1.0 - alpha, 0, frame)
+    cv2.rectangle(frame, p1, p2, border, 1, cv2.LINE_AA)
+
+
+def _ui_text(frame, text, origin, color=(245, 245, 245),
+             scale=0.58, thickness=2) -> None:
+    """Readable text with a dark shadow for bright and dark camera scenes."""
+    x, y = origin
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    cv2.putText(frame, text, (x + 2, y + 2), font, scale,
+                (0, 0, 0), thickness + 2, cv2.LINE_AA)
+    cv2.putText(frame, text, (x, y), font, scale,
+                color, thickness, cv2.LINE_AA)
+
+
 def _annotate(frame, tracked, hand_px, mapper, has_hand,
               engaged=False, arm_mode=False, mode="xyz", wrist_target=None,
               grip_fraction=None) -> np.ndarray:
@@ -261,53 +281,64 @@ def _annotate(frame, tracked, hand_px, mapper, has_hand,
     if hand_px is not None:
         cv2.circle(frame, hand_px, 7, (0, 0, 255), 2)
 
-    # Control-mode chip (top-left, above the readouts)
-    mchip = "FIST -> WRIST (J4/J5/J6)" if mode == "wrist" else "OPEN -> XYZ translate"
-    mcol = (0, 180, 255) if mode == "wrist" else (0, 220, 120)
-    cv2.putText(frame, mchip, (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, mcol, 2)
+    # Large, persistent status and mode badges.
+    status = "ENGAGED" if engaged else "DISENGAGED"
+    if not arm_mode:
+        status = "CAMERA ONLY"
+    scol = (70, 235, 115) if engaged else (
+        (80, 200, 255) if not arm_mode else (75, 90, 255)
+    )
+    status_w = min(220, max(150, w // 3))
+    _glass_panel(frame, (10, 8), (status_w, 46),
+                 color=(16, 34, 22) if engaged else (30, 22, 26),
+                 border=scol)
+    _ui_text(frame, status, (22, 35), scol, scale=0.72, thickness=2)
 
-    if arm_mode:
-        # Prominent engage banner: green ENGAGED / red DISENGAGED.
-        label = "ENGAGED  (arm following)" if engaged else "DISENGAGED  (press 'e' to follow)"
-        col = (0, 200, 0) if engaged else (0, 0, 255)
-        cv2.rectangle(frame, (0, h - 30), (w, h), (30, 30, 30), -1)
-        cv2.putText(frame, label, (10, h - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2)
+    mchip = "WRIST  J4 / J5 / J6" if mode == "wrist" else "TRANSLATE  X / Y / Z"
+    mcol = (50, 190, 255) if mode == "wrist" else (80, 235, 165)
+    mode_x = status_w + 10
+    _glass_panel(frame, (mode_x, 8), (w - 10, 46), border=mcol)
+    _ui_text(frame, mchip, (mode_x + 12, 35), mcol, scale=0.61, thickness=2)
 
     lines = []
     if not has_hand:
-        lines.append(("no hand detected", (0, 165, 255)))
+        lines.append(("NO ARM HAND DETECTED", (60, 190, 255)))
     elif tracked is None:
-        lines.append(("hand found, no valid depth", (0, 165, 255)))
+        lines.append(("HAND FOUND - WAITING FOR DEPTH", (60, 190, 255)))
     else:
-        lines.append((f"hand cam xyz (m): {tracked[0]:+.3f} {tracked[1]:+.3f} {tracked[2]:+.3f}",
+        lines.append((f"HAND   X {tracked[0]:+.3f}   Y {tracked[1]:+.3f}   Z {tracked[2]:+.3f} m",
                       (255, 255, 255)))
     active_has_neutral = (
         mapper.has_neutral if mode == "xyz"
         else wrist_target is not None
     )
     if not active_has_neutral:
-        lines.append(("press SPACE/n to set neutral reference", (0, 220, 220)))
+        lines.append(("PRESS SPACE / N TO SET NEUTRAL", (50, 230, 255)))
     if mode == "wrist" and wrist_target is not None:
         wd = np.degrees(wrist_target)
-        lines.append((f"wrist target (deg): J4 {wd[0]:+.0f}  J5 {wd[1]:+.0f}  J6 {wd[2]:+.0f}",
-                      (0, 180, 255)))
+        lines.append((f"TARGET   J4 {wd[0]:+.0f}  J5 {wd[1]:+.0f}  J6 {wd[2]:+.0f} deg",
+                      (50, 190, 255)))
     else:
-        lines.append((f"arm target (m): X {target[0]:+.3f}  Y {target[1]:+.3f}  Z {target[2]:+.3f}",
-                      (0, 220, 0)))
+        lines.append((f"TARGET X {target[0]:+.3f}   Y {target[1]:+.3f}   Z {target[2]:+.3f} m",
+                      (70, 235, 115)))
         cl = [ax for ax, c in zip("XYZ", clamped) if c]
         if cl:
-            lines.append((f"CLAMPED at limit: {','.join(cl)}", (0, 0, 255)))
+            lines.append((f"LIMIT REACHED: {','.join(cl)}", (70, 90, 255)))
     if grip_fraction is not None:
-        lines.append((f"pinch gripper: {grip_fraction * 100:.0f}% open",
-                      (255, 180, 80)))
-    for i, (txt, col) in enumerate(lines):
-        cv2.putText(frame, txt, (10, 42 + 20 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
+        lines.append((f"GRIPPER {grip_fraction * 100:.0f}% OPEN",
+                      (255, 190, 80)))
 
-    # workspace panels top-right (clear of the controlling hand): top-down + side
+    panel_bottom = 62 + 28 * len(lines)
+    _glass_panel(frame, (10, 56), (min(w - 10, 535), panel_bottom))
+    for i, (txt, col) in enumerate(lines):
+        _ui_text(frame, txt, (22, 82 + 28 * i), col, scale=0.55, thickness=1)
+
+    # Workspace panels sit at bottom-right, away from the main status readout.
     P, M = 130, 16
-    _draw_box_panel(frame, (w - 2 * P - M - 8, 30), (P, P), lo, hi,
+    panel_y = max(panel_bottom + 18, h - P - 40)
+    _draw_box_panel(frame, (w - 2 * P - M - 8, panel_y), (P, P), lo, hi,
                     target, clamped, axes=(0, 1), labels=("X reach", "Y L/R"))
-    _draw_box_panel(frame, (w - P - 8, 30), (P, P), lo, hi,
+    _draw_box_panel(frame, (w - P - 8, panel_y), (P, P), lo, hi,
                     target, clamped, axes=(0, 2), labels=("X reach", "Z up"))
     return frame
 
