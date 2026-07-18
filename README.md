@@ -1,118 +1,104 @@
-# Bimanual Gesture Controller
+# Depth-Based Hand-Follow Controller
 
-Real-time bimanual gesture control for the reBot / Seeed B601 arm.
+This branch contains only the Orbbec depth-camera hand-follow controller and
+its shared motion constraints. The bimanual gesture controller is intentionally
+not included on this branch.
 
-This repo packages the runtime files needed for the `bimanual_xyz_tilt_rpy_demo.py` demo:
+## Files
 
-- MediaPipe Holistic for body and hand tracking
-- OpenCV for camera capture, overlays, and recording
-- Pinocchio-based forward and inverse kinematics
-- direct wrist-joint control for joints 4, 5, and 6
-- `motorbridge` for the physical arm and gripper interface
+- `example/depth_hand_follow_demo.py` — depth tracking, two-hand control,
+  visualization, arm and gripper commands.
+- `example/arm_teleop_constraints.py` — Cartesian workspace, axis mapping,
+  smoothing, slew limits, and wrist limits.
 
-## Demo Summary
+## Behavior
 
-The demo splits control across both hands:
+The Orbbec camera tracks hands in 3D using aligned color and depth data.
 
-- right hand controls Cartesian `X`, `Y`, and `Z` motion
-- left hand controls wrist joints in arm mode
-- both hands above shoulders switches into gripper mode
-- touching both hands together or clapping sends the robot home
+- Right hand, open: control end-effector X/Y/Z.
+- Right hand, closed fist: control wrist joints J4/J5/J6.
+- Left-hand thumb/index pinch: control the gripper from 5% to 70% open.
+- Touch both palms together: disengage and return the arm HOME.
+- `e`: engage or disengage arm following.
+- `Space` or `n`: capture a new neutral hand position.
+- `r`: reset and disengage.
+- `q` or `Esc`: quit, safely home, and disable the arm.
 
-## Gesture Mapping
+Use `--arm-hand left` to swap the arm and gripper hands if MediaPipe reports
+camera handedness in the opposite direction.
 
-### Right Hand: XYZ translation
+## Safety
 
-| Gesture | Robot action |
-|---|---|
-| open palm + thumb right | move `X+` |
-| open palm + thumb left | move `X-` |
-| thumb up | move `Z+` |
-| thumb down | move `Z-` |
-| closed thumb left | move `Y+` |
-| closed thumb right | move `Y-` |
+- Real-arm following always starts disengaged.
+- `--auto-engage` is ignored when `--arm` is active.
+- XYZ commands are workspace-clamped, smoothed, and speed-limited.
+- Wrist commands are joint-limited and rejected when forward kinematics places
+  the tool outside the Cartesian safety box.
+- The gripper is restricted to 5–70% travel.
+- The two-hand HOME gesture requires an eight-frame hold, release latch,
+  cooldown, image proximity, and 3D depth proximity.
+- Shutdown safely homes and disables the arm.
 
-### Left Hand: wrist control in arm mode
+## Runtime Requirements
 
-| Gesture | Robot action |
-|---|---|
-| open left palm twist | rotate wrist joint 6 |
-| left thumb up / down, palm not open | control wrist joint 4 |
-| left thumb left / right, palm not open | control wrist joint 5 |
+These two files are the depth-controller source only. They are designed to run
+inside the tested `reBotArm_control_py_fresh` workspace, which supplies:
 
-### Gripper mode
+- the `reBotArm_control_py` arm package and hardware configuration;
+- `example/bimanual_hand_control_6dof_demo.py`, used for the tested smoothed arm
+  and gripper runtime;
+- `models/hand_landmarker.task`;
+- the Orbbec camera helper `wall_touch_orbbec.py`;
+- OpenCV, MediaPipe, NumPy, the Orbbec SDK, Pinocchio, and MotorBridge.
 
-| Gesture | Robot action |
-|---|---|
-| both hands above shoulders | switch to gripper mode |
-| left-hand pinch close / open | close / open gripper gradually |
-
-### Home / reset
-
-| Gesture | Robot action |
-|---|---|
-| touch both hands together | send robot home |
-| clap | send robot home |
-
-## Repository Layout
+Place the two files in that workspace's `example/` directory:
 
 ```text
-Bimanual_Gesture_controller/
+reBotArm_control_py_fresh/
 ├── example/
-│   ├── bimanual_xyz_tilt_rpy_demo.py
-│   └── bimanual_hand_control_6dof_demo.py
-├── reBotArm_control_py/
-├── config/
+│   ├── depth_hand_follow_demo.py
+│   └── arm_teleop_constraints.py
 ├── models/
-├── urdf/
-├── docs/
-├── requirements.txt
-├── requirements.md
-└── pyproject.toml
-```
-
-## Installation
-
-Python `3.10+` is required.
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-If you use `uv`:
-
-```bash
-uv venv
-source .venv/bin/activate
-uv pip install -r requirements.txt
+│   └── hand_landmarker.task
+└── reBotArm_control_py/
 ```
 
 ## Run
 
-From the repo root:
+First test camera-only mode:
 
 ```bash
-python example/bimanual_xyz_tilt_rpy_demo.py --record-both
+cd reBotArm_control_py_fresh
+.venv/bin/python example/depth_hand_follow_demo.py
 ```
 
-Useful options:
+Then run with the physical arm:
 
 ```bash
-python example/bimanual_xyz_tilt_rpy_demo.py \
-  --camera 0 \
-  --arm-camera 4 \
-  --record-both
+.venv/bin/python example/depth_hand_follow_demo.py --arm
 ```
 
-## Notes
+To reverse which tracked hand controls the arm:
 
-- `models/holistic_landmarker.task` is included so the demo does not need to download the model on first run.
-- The code expects access to the reBot / Seeed B601 hardware unless you add your own dry-run path.
-- Camera indices may need to be adjusted for your machine.
+```bash
+.venv/bin/python example/depth_hand_follow_demo.py --arm --arm-hand left
+```
 
-## Documentation
+For a headless camera test:
 
-- Demo writeup: [docs/BIMANUAL_GESTURE_DEMO.md](docs/BIMANUAL_GESTURE_DEMO.md)
-- Dependency notes: [requirements.md](requirements.md)
+```bash
+.venv/bin/python example/depth_hand_follow_demo.py \
+  --headless \
+  --frames 60 \
+  --save-annotated /tmp/depth-follow.png
+```
+
+## Resizable Display
+
+The display uses OpenCV's normal, free-ratio window mode. Dragging an edge or
+corner resizes the video directly without the application feeding window
+dimensions back into `imshow`. This prevents snap-back and resize feedback
+loops while allowing the image to fill the window.
+
+The display path was verified at 600×400, 500×350, and 400×300.
+
